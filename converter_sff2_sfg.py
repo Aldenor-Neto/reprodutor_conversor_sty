@@ -5,8 +5,10 @@ Converte uma selecao de secoes SFF2 para uma estrutura SFF1 de duas Main.
 A conversao e deliberadamente conservadora:
 - nao converte estilos com blocos de audio/amostras incorporados;
 - transforma Ctb2 em Ctab usando a zona media, descartando as zonas baixa/alta;
+- preserva eventos MIDI de todas as partes nas secoes Fill, alem das partes Main;
+- mapeia canais por secao, permitindo que um canal de origem alimente partes distintas;
 - converte regras NTR Guitar para Root Fixed / NTT Bypass quando autorizado;
-- remapeia os canais MIDI de origem para os canais Yamaha de destino 9-16;
+- remapeia os canais MIDI de origem para os canais Yamaha de destino 9-16 por secao;
 - aplica a mesma tabela compartilhada de timbres e os ajustes individuais
   mantidos por init.py / ajusta_timbres.py.
 
@@ -27,6 +29,7 @@ import reprodutor_sff2
 import converte  # reutiliza a codificacao SMF e a construcao dos chunks binarios
 from yamaha_timbres import (
     map_style_events_for_e483,
+    extract_style_track_inventory,
     apply_voice_overrides,
     apply_channel_volume_adjustments,
     apply_cc7_reduction,
@@ -177,27 +180,58 @@ def _selected_drum_source_channels(analysis: dict, section_name: str) -> set[int
     return channels
 
 
-def _source_to_destination_map(analysis: dict, selected_sections: list[str]) -> dict[int, int]:
-    result: dict[int, int] = {}
-    conflicts = []
+def _source_to_destination_map(analysis: dict, selected_sections: list[str]) -> dict[int, set[int]]:
+    """Retorna todos os destinos usados por cada canal nas secoes selecionadas.
+
+    Um Style SFF2 pode reutilizar o mesmo canal MIDI de origem como partes
+    diferentes em secoes distintas. Isso nao e, por si so, um conflito: o
+    remapeamento e feito por secao durante a exportacao.
+    """
+    result: dict[int, set[int]] = defaultdict(set)
     for section in selected_sections:
         mapping = analysis.get("section_channel_maps", {}).get(section, {})
         for source, destination in mapping.items():
-            source = int(source)
-            destination = int(destination)
-            previous = result.get(source)
-            if previous is not None and previous != destination:
-                conflicts.append(
-                    f"canal de origem {source + 1}: destinos {previous + 1} e {destination + 1}"
-                )
-            else:
-                result[source] = destination
-    if conflicts:
-        raise ValueError(
-            "O arquivo usa destinos diferentes para o mesmo canal de origem nas secoes escolhidas. "
-            "A conversao automatica nao e segura: " + "; ".join(sorted(set(conflicts))[:8])
-        )
-    return result
+            result[int(source)].add(int(destination))
+    return {source: set(destinations) for source, destinations in result.items()}
+
+
+def _apply_section_channel_mapping(events: list[dict], source_destinations: dict[int, set[int]], analysis: dict) -> list[dict]:
+    """Mapeia eventos MIDI para os canais Style SFF1, respeitando cada secao."""
+    output = []
+    section_maps = analysis.get("section_channel_maps", {})
+    for event in events:
+        if event.get("kind") != "channel":
+            cloned = clone_midi_event(event)
+            cloned.pop("_source_section", None)
+            output.append(cloned)
+            continue
+
+        source_channel = int(event["status"]) & 0x0F
+        source_section = event.get("_source_section")
+        if source_section:
+            destination = section_maps.get(source_section, {}).get(source_channel)
+            cloned = clone_midi_event(event)
+            if destination is not None:
+                cloned["status"] = (int(cloned["status"]) & 0xF0) | int(destination)
+            cloned.pop("_source_section", None)
+            output.append(cloned)
+            continue
+
+        # Eventos de configuracao anteriores ao primeiro marcador (Bank Select,
+        # Program Change e controladores) sao replicados para todos os canais
+        # de destino que usam esse canal em alguma secao selecionada.
+        destinations = sorted(source_destinations.get(source_channel, set()))
+        if not destinations:
+            cloned = clone_midi_event(event)
+            cloned.pop("_source_section", None)
+            output.append(cloned)
+            continue
+        for destination in destinations:
+            cloned = clone_midi_event(event)
+            cloned["status"] = (int(cloned["status"]) & 0xF0) | int(destination)
+            cloned.pop("_source_section", None)
+            output.append(cloned)
+    return output
 
 
 def _build_section_selection(
@@ -241,15 +275,15 @@ def _build_section_selection(
         source_order.append(selected_intro)
     source_order.append(selected_main_a)
     rename_map[selected_main_a] = "Main A"
-    if selected_fill_a:
-        source_order.append(selected_fill_a)
-        rename_map[selected_fill_a] = "Fill In AA"
     if selected_main_b:
         source_order.append(selected_main_b)
         rename_map[selected_main_b] = "Main B"
-        if selected_fill_b:
-            source_order.append(selected_fill_b)
-            rename_map[selected_fill_b] = "Fill In BB"
+    if selected_fill_a:
+        source_order.append(selected_fill_a)
+        rename_map[selected_fill_a] = "Fill In AA"
+    if selected_fill_b:
+        source_order.append(selected_fill_b)
+        rename_map[selected_fill_b] = "Fill In BB"
     if selected_ending:
         source_order.append(selected_ending)
     target_order = [rename_map.get(name, name) for name in source_order]
@@ -279,6 +313,7 @@ def _copy_selected_midi_sections(
             marker = bytes(cloned.get("payload", b"")).decode("latin-1", errors="replace").strip("\x00 \t\r\n")
             if marker.upper() == "SFF2":
                 cloned["payload"] = b"SFF1"
+        cloned["_source_section"] = None
         output.append(cloned)
 
     destination_tick = int(record_by_name[source_order[0]]["tick"])
@@ -297,23 +332,15 @@ def _copy_selected_midi_sections(
         if end_tick <= start_tick:
             raise ValueError(f"A secao {source_section} tem duracao nula ou invalida.")
 
-        is_fill = source_section in FILL_NAMES
-        drum_channels = _selected_drum_source_channels(analysis, source_section) if is_fill else set()
-        if is_fill and not drum_channels:
-            warnings.append(
-                f"Nao foi possivel identificar canais de bateria no Ctb2 de {source_section}; "
-                "a secao de virada foi copiada sem filtrar canais."
-            )
-
         target_name = rename_map.get(source_section, source_section)
         for event in events[start_index:end_index]:
             if event.get("kind") == "meta" and event.get("meta_type") == 0x2F:
                 continue
-            if is_fill and drum_channels and event.get("kind") == "channel":
-                source_channel = int(event["status"]) & 0x0F
-                if source_channel not in drum_channels:
-                    continue
             cloned = clone_midi_event(event)
+            # Guarda a secao de origem ate depois dos ajustes de timbre/volume.
+            # O mesmo canal de origem pode apontar para partes de destino
+            # diferentes em secoes distintas de um Style SFF2.
+            cloned["_source_section"] = source_section
             cloned["tick"] = destination_tick + int(event["tick"]) - start_tick
             if cloned.get("kind") == "meta" and cloned.get("meta_type") == 0x06:
                 marker = bytes(cloned.get("payload", b"")).decode("latin-1", errors="replace").strip("\x00 \t\r\n")
@@ -356,9 +383,8 @@ def _convert_casm_payload(
         if not retained_sources:
             continue
 
-        # Se um CSEG agrupa Main e Fill, sao gerados dois CSEG separados:
-        # o grupo Fill conserva apenas as tabelas de bateria; o grupo Main
-        # conserva todas as partes. Isso evita eliminar tabelas necessarias.
+        # Se um CSEG agrupa Main e Fill, sao gerados CSEG separados para que
+        # os nomes de secao e as tabelas de todas as partes sejam preservados.
         groups = [
             [name for name in retained_sources if name not in FILL_NAMES],
             [name for name in retained_sources if name in FILL_NAMES],
@@ -366,7 +392,6 @@ def _convert_casm_payload(
         for group_sources in groups:
             if not group_sources:
                 continue
-            is_fill_group = all(name in FILL_NAMES for name in group_sources)
             target_names = [rename_map.get(name, name) for name in group_sources]
             new_children = []
             table_count = 0
@@ -380,18 +405,12 @@ def _convert_casm_payload(
                         raise ValueError(
                             f"Ctb2 em {', '.join(group_sources)} possui {len(child_body)} bytes; nao pode ser convertido."
                         )
-                    destination = int(child_body[9])
-                    if is_fill_group and destination not in (8, 9):
-                        continue
                     converted, ctb_warnings = ctb2_to_ctab(child_body, flatten_guitar=flatten_guitar)
                     warnings.extend(ctb_warnings)
                     new_children.append(converte.make_chunk("Ctab", converted))
                     table_count += 1
                 elif child_tag == "Ctab":
                     if len(child_body) >= 10:
-                        destination = int(child_body[9])
-                        if is_fill_group and destination not in (8, 9):
-                            continue
                         converted = bytearray(child_body)
                         converted[0] = converted[9]
                         new_children.append(converte.make_chunk("Ctab", bytes(converted)))
@@ -469,22 +488,30 @@ def convert_sff2_file(
     converted_events, midi_warnings = _copy_selected_midi_sections(
         events, records, analysis["final_tick"], source_order, rename_map, analysis
     )
-    source_dest_map = _source_to_destination_map(analysis, source_order)
-    if not source_dest_map:
-        raise ValueError("Nao ha mapeamento Ctb2 de canais para as secoes selecionadas.")
+    source_destinations = _source_to_destination_map(analysis, source_order)
+    if not source_destinations:
+        raise ValueError("Nao ha mapeamento Ctb2/Ctab de canais para as secoes selecionadas.")
 
     source_part_names = {}
+    ambiguous_part_channels = set()
     for section in source_order:
         for channel, name in analysis.get("section_source_part_names", {}).get(section, {}).items():
-            source_part_names[int(channel)] = str(name)
-    source_channels = sorted(source_dest_map)
+            channel = int(channel)
+            name = str(name)
+            previous = source_part_names.get(channel)
+            if previous is not None and previous != name:
+                ambiguous_part_channels.add(channel)
+            else:
+                source_part_names[channel] = name
+    source_channels = sorted(source_destinations)
     adjustments = track_adjustments or {}
 
     remapped_voices = []
     if remap_unknown_voices:
+        safe_voice_channels = [channel + 1 for channel in source_channels if channel not in ambiguous_part_channels]
         converted_events, remapped_voices = map_style_events_for_e483(
             converted_events,
-            channels=[channel + 1 for channel in source_channels],
+            channels=safe_voice_channels,
             part_names_by_channel=source_part_names,
         )
     converted_events = apply_voice_overrides(
@@ -499,15 +526,11 @@ def convert_sff2_file(
         channels=[channel + 1 for channel in source_channels],
     )
 
-    # O SFF1 padrao usa os canais Style 9-16. As tabelas Ctab convertidas
-    # possuem source==destination, por isso a faixa MIDI tambem precisa ser
-    # roteada para o canal de destino correspondente.
-    for event in converted_events:
-        if event.get("kind") == "channel":
-            source = int(event["status"]) & 0x0F
-            if source in source_dest_map:
-                event["status"] = (int(event["status"]) & 0xF0) | int(source_dest_map[source])
-
+    # Remapeia depois dos ajustes, pois os ajustes individuais sao indexados
+    # pelos canais originais do arquivo de origem.
+    converted_events = _apply_section_channel_mapping(
+        converted_events, source_destinations, analysis
+    )
     new_track = converte.encode_track(converted_events)
     new_casm, casm_warnings = _convert_casm_payload(
         casm_payload, source_order, rename_map, flatten_guitar=bool(flatten_guitar)
@@ -555,11 +578,31 @@ def convert_sff2_file(
             counter += 1
     temporary = destination_path.with_suffix(destination_path.suffix + ".tmp")
     temporary.write_bytes(output)
-    temporary.replace(destination_path)
+    try:
+        validated = reproduzir.read_sty_file(temporary)
+        missing_sections = set(target_order) - set(validated.get("available_sections", []))
+        if missing_sections:
+            raise ValueError(
+                "A validacao SFF1 nao encontrou todas as secoes exportadas: "
+                + ", ".join(sorted(missing_sections))
+            )
+        temporary.replace(destination_path)
+    except Exception:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     warnings = list(dict.fromkeys(midi_warnings + casm_warnings))
+    if ambiguous_part_channels:
+        warnings.append(
+            "Timbres automaticos nao foram remapeados nos canais de origem reutilizados como partes diferentes entre secoes: "
+            + ", ".join(str(channel + 1) for channel in sorted(ambiguous_part_channels))
+            + ". Revise esses timbres manualmente se necessario."
+        )
     warnings.append(
-        "Conversao SFF2 para SFF1 com perdas: zonas baixa/alta foram descartadas e foi usada a configuracao da zona media."
+        "Conversao SFF2 para SFF1 com perdas: Ctb2 possui tres zonas; como Ctab SFF1 aceita uma unica regra, foi usada a zona media. As notas MIDI e as partes de todas as trilhas foram mantidas."
     )
     if any(record.get("tag") == "Ctb2" for record in analysis.get("channel_records", [])):
         warnings.append("As regras especificas de acompanhamento SFF GE que nao cabem em Ctab SFF1 nao foram preservadas.")
@@ -569,7 +612,10 @@ def convert_sff2_file(
         "source_sections": source_order,
         "target_sections": target_order,
         "section_renames": rename_map,
-        "source_to_destination_channels": {key + 1: value + 1 for key, value in source_dest_map.items()},
+        "source_to_destination_channels": {
+            key + 1: sorted(value + 1 for value in destinations)
+            for key, destinations in source_destinations.items()
+        },
         "remapped_voices": remapped_voices,
         "volume_reduction_percent": int(reduction_percent),
         "warnings": warnings,
@@ -672,6 +718,16 @@ class SFF2ConverterFrame(wx.Frame):
         self.details.SetName("Analise do SFF2, canais Ctb2, regras Guitar e avisos da conversao")
         outer.Add(self.details, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
+        compatibility_label = wx.StaticText(panel, label="TIMBRES INCOMPATIVEIS E SUBSTITUICOES SUGERIDAS:")
+        outer.Add(compatibility_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.compatibility_details = wx.TextCtrl(
+            panel, value=self._format_voice_compatibility(),
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+            size=(-1, 105),
+        )
+        self.compatibility_details.SetName("Lista de trilhas SFF2 com timbres incompatíveis e substituicoes previstas para o PSR-E483")
+        outer.Add(self.compatibility_details, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
         options_box = wx.StaticBoxSizer(wx.VERTICAL, panel, "OPCOES DE CONVERSAO")
         volume_row = wx.BoxSizer(wx.HORIZONTAL)
         volume_label = wx.StaticText(panel, label="Reducao geral de volume CC7 (%):")
@@ -679,7 +735,13 @@ class SFF2ConverterFrame(wx.Frame):
         self.reduction_spin = wx.SpinCtrl(
             panel, min=0, max=100, initial=DEFAULT_REDUCTION_PERCENT, size=(90, -1)
         )
-        self.reduction_spin.SetName("Reducao geral CC7 entre zero e cem por cento; padrao cinquenta")
+        self.reduction_spin.SetName("Reducao geral CC7 entre zero e cem por cento; valor herdado do reprodutor")
+        preferred_reduction = self.playback_preferences.get("reduction_percent", DEFAULT_REDUCTION_PERCENT)
+        try:
+            preferred_reduction = max(0, min(100, int(preferred_reduction)))
+        except (TypeError, ValueError):
+            preferred_reduction = DEFAULT_REDUCTION_PERCENT
+        self.reduction_spin.SetValue(preferred_reduction)
         volume_row.Add(self.reduction_spin, 0, wx.ALIGN_CENTER_VERTICAL)
         options_box.Add(volume_row, 0, wx.ALL, 6)
 
@@ -688,7 +750,7 @@ class SFF2ConverterFrame(wx.Frame):
             label="Substituir somente timbres incompatíveis com o PSR-E483",
         )
         self.remap_check.SetName("Ativar correspondencia automatica individual de timbres incompatíveis")
-        self.remap_check.SetValue(True)
+        self.remap_check.SetValue(bool(self.playback_preferences.get("remap_voices", True)))
         options_box.Add(self.remap_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
         self.flatten_guitar_check = wx.CheckBox(
@@ -746,6 +808,36 @@ class SFF2ConverterFrame(wx.Frame):
         wx.CallAfter(self.restore_native_selection_appearance)
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.home_button.SetFocus()
+
+    def _format_voice_compatibility(self):
+        """Analisa as vozes iniciais por canal/parte e mostra as substituicoes."""
+        try:
+            part_names = {}
+            for mapping in self.analysis.get("section_source_part_names", {}).values():
+                for channel, part_name in mapping.items():
+                    part_names.setdefault(int(channel), str(part_name))
+            if not part_names:
+                for record in self.analysis.get("channel_records", []):
+                    if record.get("tag") == "Ctb2":
+                        channel = record.get("source_channel_number")
+                        if channel is not None:
+                            part_names[int(channel)] = str(record.get("part_name") or record.get("destination_part_name") or f"Canal {channel}")
+            inventory = extract_style_track_inventory(
+                self.analysis.get("events", []), style_format="SFF2", part_names_by_channel=part_names
+            )
+            changed = [item for item in inventory if item.get("default_changed")]
+            if not changed:
+                return "Nenhum timbre incompatível identificado na analise inicial. Os timbres reconhecidos serao preservados."
+            lines = [f"{len(changed)} trilha(s) com substituicao automatica prevista:"]
+            for item in changed:
+                lines.append(
+                    f"{item['part_name']} (canal de origem {item['channel']}): {item['source_name']} "
+                    f"[MSB {item['source_msb']}, LSB {item['source_lsb']}, PC {item['source_program']}] "
+                    f"-> {item['default_name']} [MSB {item['default_msb']}, LSB {item['default_lsb']}, PC {item['default_program']}]"
+                )
+            return "\n".join(lines)
+        except Exception as error:
+            return f"Nao foi possivel montar a previa de compatibilidade: {error}"
 
     def _format_analysis(self):
         lines = [
@@ -948,22 +1040,28 @@ class SFF2ConverterFrame(wx.Frame):
                 selected["main_b"], selected["fill_b"], selected["ending"],
             )
             output_dir = self.source_path.parent / OUTPUT_FOLDER_NAME
-            expected = output_dir / f"{self.source_path.stem}_SFF2_para_E483.sty"
+            default_filename = f"{self.source_path.stem}_SFF2_para_E483.sty"
             confirmation = (
-                f"Arquivo: {self.source_path.name}\n"
+                f"Arquivo de origem: {self.source_path.name}\n"
                 f"Secoes de origem: {', '.join(source_order)}\n"
                 f"Secoes de destino: {', '.join(target_order)}\n"
                 f"Reducao CC7: {self.reduction_spin.GetValue()}%\n\n"
                 "A conversao utiliza a zona media das regras Ctb2, descarta zonas baixa/alta "
                 "e simplifica recursos Guitar se necessario.\n\n"
-                f"Pasta de destino: {output_dir}\n\nDeseja continuar?"
+                + self._format_voice_compatibility()
+                + "\n\nConfira as informacoes, escolha o nome do arquivo e confirme."
             )
-            answer = wx.MessageBox(
-                confirmation, "Confirmar conversao SFF2/SFF GE",
-                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self
+            dialog = converte.ConversionConfirmDialog(
+                self, "Confirmar conversao SFF2/SFF GE", confirmation,
+                default_filename, output_dir
             )
-            if answer != wx.YES:
-                return
+            try:
+                if dialog.ShowModal() != wx.ID_OK:
+                    return
+                output_name = dialog.get_filename()
+            finally:
+                dialog.Destroy()
+            destination_path = output_dir / output_name
             result = convert_sff2_file(
                 self.source_path,
                 selected_intro=selected["intro"],
@@ -976,6 +1074,7 @@ class SFF2ConverterFrame(wx.Frame):
                 remap_unknown_voices=self.remap_check.GetValue(),
                 flatten_guitar=self.flatten_guitar_check.GetValue(),
                 track_adjustments=self.track_adjustments,
+                destination_path=destination_path,
             )
             report = [
                 "CONVERSAO SFF2 / SFF GE PARA PSR-E483 CONCLUIDA",
@@ -986,10 +1085,50 @@ class SFF2ConverterFrame(wx.Frame):
                 f"Reducao CC7: {result['volume_reduction_percent']}%",
                 f"Timbres substituidos automaticamente: {len(result['remapped_voices'])}",
             ]
+            if result["remapped_voices"]:
+                report.append("TRILHAS COM TIMBRES SUBSTITUIDOS POR INCOMPATIBILIDADE:")
+                for item in result["remapped_voices"]:
+                    report.append(
+                        f"{item.get('part_name', 'Parte nao identificada')} - Canal de origem {item['channel']}: "
+                        f"{item.get('source_name', 'Timbre original')} "
+                        f"(MSB {item['source_msb']}, LSB {item['source_lsb']}, PC {item['program']}) "
+                        f"-> {item.get('target_name', 'Timbre substituto')} "
+                        f"(MSB {item['target_msb']}, LSB {item['target_lsb']}, PC {item['target_program']}). "
+                        f"Motivo: {item.get('method', 'incompatibilidade de banco/timbre')}"
+                    )
+            else:
+                report.append("Nenhum timbre foi substituido automaticamente por incompatibilidade.")
+            report.append("Mapeamento de canais de origem para destino:")
+            for source_channel, destinations in sorted(result["source_to_destination_channels"].items()):
+                report.append(
+                    f"  Canal de origem {source_channel}: destino(s) "
+                    + ", ".join(str(value) for value in destinations)
+                )
             report.extend("AVISO: " + item for item in result["warnings"])
+            report_path = result["destination"].with_name(result["destination"].stem + "_relatorio.txt")
+            report_path.write_text("\n".join(report) + "\n", encoding="utf-8")
+            report.append(f"Relatorio salvo em: {report_path}")
             self.details.SetValue("\n".join(report))
+            if result["remapped_voices"]:
+                compatibility_lines = ["SUBSTITUICOES REALIZADAS NESTA CONVERSAO:"]
+                for item in result["remapped_voices"]:
+                    compatibility_lines.append(
+                        f"{item.get('part_name', 'Parte nao identificada')} - Canal de origem {item['channel']}: "
+                        f"{item.get('source_name', 'Timbre original')} -> "
+                        f"{item.get('target_name', 'Timbre substituto')} ({item.get('method', 'incompatibilidade')})"
+                    )
+                self.compatibility_details.SetValue("\n".join(compatibility_lines))
+            else:
+                self.compatibility_details.SetValue(
+                    "Nesta conversao, nenhum timbre precisou ser substituido automaticamente."
+                )
             self.status.SetLabel("Conversao concluida. O arquivo original foi preservado.")
-            wx.MessageBox("Arquivo convertido com sucesso.\n\n" + str(result["destination"]), "Conversao concluida", wx.OK | wx.ICON_INFORMATION, self)
+            wx.MessageBox(
+                "Arquivo convertido com sucesso.\n\n"
+                f"Arquivo: {result['destination']}\n"
+                f"Relatorio: {report_path}",
+                "Conversao concluida", wx.OK | wx.ICON_INFORMATION, self
+            )
         except Exception as error:
             self.status.SetLabel(f"Falha na conversao: {error}")
             wx.MessageBox(str(error), "Nao foi possivel converter este SFF2", wx.OK | wx.ICON_WARNING, self)

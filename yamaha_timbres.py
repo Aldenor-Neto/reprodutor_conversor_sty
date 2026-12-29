@@ -510,8 +510,9 @@ def map_style_events_for_e483(events: Iterable[dict], channels=range(9, 17), par
                         "data": bytearray([32, resolution["target_lsb"]]),
                     }
                     for injected in (bank_msb_event, bank_lsb_event):
-                        if "_sff2_scope" in outgoing_event:
-                            injected["_sff2_scope"] = outgoing_event["_sff2_scope"]
+                        for internal_key in ("_sff2_scope", "_source_section"):
+                            if internal_key in outgoing_event:
+                                injected[internal_key] = outgoing_event[internal_key]
                     output.append(bank_msb_event)
                     output.append(bank_lsb_event)
                     # Modifica o PC do próprio evento original. Não inserir
@@ -736,7 +737,6 @@ def apply_voice_overrides(events: Iterable[dict], voice_overrides: dict | None) 
                 msb = int(choice.get("msb", choice.get("target_msb", 0)))
                 lsb = int(choice.get("lsb", choice.get("target_lsb", 0)))
                 program = int(choice.get("program", choice.get("target_program", 0)))
-                scope = item.get("_sff2_scope")
                 for controller, value in ((0, msb), (32, lsb)):
                     injected = {
                         "tick": int(item.get("tick", 0)),
@@ -744,8 +744,9 @@ def apply_voice_overrides(events: Iterable[dict], voice_overrides: dict | None) 
                         "status": 0xB0 | (channel - 1),
                         "data": bytearray([controller, value]),
                     }
-                    if scope is not None:
-                        injected["_sff2_scope"] = scope
+                    for internal_key in ("_sff2_scope", "_source_section"):
+                        if internal_key in item:
+                            injected[internal_key] = item[internal_key]
                     output.append(injected)
                 item["data"][0] = program
                 bank_msb[channel], bank_lsb[channel] = msb, lsb

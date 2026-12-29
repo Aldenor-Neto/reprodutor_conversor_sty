@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-REPRODUTOR DE RITMOS YAMAHA STY - VERSAO 1.6 INTEGRADA
+REPRODUTOR DE RITMOS YAMAHA STY - VERSAO 2.0 INTEGRADA
 
 Novidade: navega para a tela Ajusta Timbres e aplica substituicoes e volumes individuais por canal.
 Interface wxPython com tema escuro, integrada a tela inicial e projetada para teclado e NVDA.
@@ -22,7 +22,8 @@ Recursos:
 - Nao altera o arquivo STY original.
 
 Limitacoes:
-- SFF2/SFF GE, blocos de audio/amostras e Ctb2 continuam reservados para fase futura.
+- SFF2/SFF GE e encaminhado ao reprodutor/conversor experimental dedicado.
+- Blocos de audio/amostras incorporados nao sao reproduzidos pelo motor MIDI.
 - As regras CASM de transposicao de acordes ainda nao sao aplicadas integralmente;
   a previa reproduz as notas gravadas no estilo.
 - O ajuste de bancos para o PSR-E483 e conservador: a verificacao utiliza os pares
@@ -1398,7 +1399,15 @@ class ReproducerFrame(wx.Frame):
         self._navigate_to(self.on_home_callback, "a tela inicial")
 
     def on_go_converter(self, event):
-        self._navigate_to(self.on_converter_callback, "o conversor")
+        # Transfere BPM, perfil, dispositivo, reducao CC7 e opcao de timbres
+        # para a tela de conversao. Antes, o callback era chamado sem argumentos
+        # e o conversor voltava silenciosamente ao valor padrao de volume.
+        callback = self.on_converter_callback
+        if not callable(callback):
+            self._navigate_to(callback, "o conversor")
+            return
+        preferences = self.get_playback_preferences()
+        self._navigate_to(lambda: callback(preferences), "o conversor")
 
     def get_playback_preferences(self) -> dict:
         selection = self.device_choice.GetSelection()

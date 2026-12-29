@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-CONVERSOR YAMAHA SX600 PARA PSR-E483 - VERSAO 1.6
+CONVERSOR YAMAHA SFF1 PARA PSR-E483 - VERSAO 2.0
 
 Novidade: grava substituicoes manuais de timbre e volume CC7 por parte feitas na tela Ajusta Timbres.
 
@@ -41,6 +41,7 @@ import wx
 from yamaha_timbres import (
     E483_BANK_PAIRS, map_style_events_for_e483, resolve_e483_voice,
     apply_voice_overrides, apply_channel_volume_adjustments,
+    extract_style_track_inventory,
 )
 
 try:
@@ -383,11 +384,16 @@ def inspect_casm(payload):
 
 
 def rewrite_casm(payload, selected_source_sections, section_renames=None):
-    """Mantem apenas os CSEG selecionados e renomeia os destinos Main/Fill."""
+    """Filtra/renomeia secoes CASM preservando todas as partes Ctab.
+
+    Alguns Styles agrupam Main e Fill no mesmo CSEG. Para nao perder tabelas
+    nem misturar identificadores de secao, o grupo e dividido em CSEG distintos
+    quando a selecao inclui os dois tipos.
+    """
     section_renames = section_renames or {}
     selected_source_sections = set(selected_source_sections)
     output = bytearray()
-    written_sections = set()
+    written_sources = set()
     fill_names = {"Fill In AA", "Fill In BB", "Fill In CC", "Fill In DD"}
 
     for tag, body in decode_chunks(payload):
@@ -404,55 +410,44 @@ def rewrite_casm(payload, selected_source_sections, section_renames=None):
         if sdec_text is None:
             raise ValueError("CSEG sem Sdec.")
 
-        retained = []
+        retained_sources = []
         for item in re.split(r"[,;]+", sdec_text):
             source_name = canonical_section(item)
-            if source_name in selected_source_sections:
-                output_name = section_renames.get(source_name, source_name)
-                if output_name not in retained:
-                    retained.append(output_name)
-
-        if not retained:
+            if source_name in selected_source_sections and source_name not in retained_sources:
+                retained_sources.append(source_name)
+        if not retained_sources:
             continue
 
-        has_fill = any(name in fill_names for name in retained)
-        has_other = any(name not in fill_names for name in retained)
-        if has_fill and has_other:
-            raise ValueError(
-                "O CASM agrupa uma virada e outra secao no mesmo CSEG. "
-                "A separacao automatica nao e segura para este arquivo."
-            )
+        groups = [
+            [name for name in retained_sources if name not in fill_names],
+            [name for name in retained_sources if name in fill_names],
+        ]
+        for group in groups:
+            if not group:
+                continue
+            target_names = []
+            for source_name in group:
+                target_name = section_renames.get(source_name, source_name)
+                if target_name not in target_names:
+                    target_names.append(target_name)
+            new_children = []
+            ctab_count = 0
+            for child_tag, child_body in children:
+                if child_tag == "Sdec":
+                    new_children.append(make_chunk("Sdec", ",".join(target_names).encode("ascii")))
+                else:
+                    new_children.append(make_chunk(child_tag, child_body))
+                    if child_tag == "Ctab":
+                        ctab_count += 1
+            if ctab_count == 0:
+                raise ValueError(
+                    "CSEG das secoes " + ", ".join(group) + " nao possui tabelas Ctab."
+                )
+            output.extend(make_chunk("CSEG", b"".join(new_children)))
+            written_sources.update(group)
 
-        new_children = []
-        ctab_kept = 0
-        for child_tag, child_body in children:
-            if child_tag == "Sdec":
-                new_children.append(make_chunk("Sdec", ",".join(retained).encode("ascii")))
-            elif child_tag == "Ctab" and has_fill:
-                # Nesta etapa, as viradas mantem somente as duas partes de bateria.
-                if child_body and child_body[0] in (8, 9):
-                    new_children.append(make_chunk("Ctab", child_body))
-                    ctab_kept += 1
-            else:
-                new_children.append(make_chunk(child_tag, child_body))
-                if child_tag == "Ctab":
-                    ctab_kept += 1
-
-        if has_fill and ctab_kept < 2:
-            raise ValueError(
-                "A tabela CASM da virada nao possui as duas partes de bateria esperadas."
-            )
-
-        written_sections.update(retained)
-        output.extend(make_chunk("CSEG", b"".join(new_children)))
-
-    expected = {
-        section_renames.get(name, name)
-        for name in selected_source_sections
-    }
-    required = expected - fill_names
-    if not required.issubset(written_sections):
-        missing = required - written_sections
+    missing = selected_source_sections - written_sources
+    if missing:
         raise ValueError("CASM convertido sem as secoes: " + ", ".join(sorted(missing)))
     return bytes(output)
 
@@ -933,12 +928,6 @@ def convert_sections(
         for event in events[start_index:end_index]:
             if event["kind"] == "meta" and event["meta_type"] == 0x2F:
                 continue
-            if is_fill and event["kind"] == "channel":
-                channel = (event["status"] & 0x0F) + 1
-                # As viradas mantem somente Rhy1 e Rhy2 nesta fase.
-                if channel not in (9, 10):
-                    continue
-
             new_event = clone_event(event)
             new_event["tick"] = destination_tick + event["tick"] - start_tick
             if (
@@ -1091,9 +1080,26 @@ def convert_one_file(
 
     destination_path = Path(destination_path)
     destination_path.parent.mkdir(parents=True, exist_ok=True)
+    if len(output) > 50 * 1024:
+        raise ValueError(
+            f"O arquivo convertido teria {len(output) / 1024:.1f} KB, acima do limite de 50 KB adotado para o PSR-E483. "
+            "Selecione menos secoes ou um arquivo de origem menor."
+        )
+
     temporary_path = destination_path.with_suffix(destination_path.suffix + ".tmp")
     temporary_path.write_bytes(output)
-    temporary_path.replace(destination_path)
+    try:
+        # Reabre a saida com o mesmo leitor usado pela HOME. A validacao ocorre
+        # antes de substituir/criar o arquivo definitivo.
+        import reproduzir as _reproduzir_validator
+        _reproduzir_validator.read_sty_file(temporary_path)
+        temporary_path.replace(destination_path)
+    except Exception:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     return {
         "destination": destination_path,
@@ -1175,14 +1181,79 @@ def apply_dark_theme(window):
         pass
 
 
+class ConversionConfirmDialog(wx.Dialog):
+    """Confirmacao acessivel com nome de arquivo editavel antes da conversao."""
+
+    def __init__(self, parent, title, information, default_filename, output_dir):
+        super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        panel = wx.Panel(self)
+        outer = wx.BoxSizer(wx.VERTICAL)
+        info = wx.TextCtrl(
+            panel, value=information,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+            size=(650, 250),
+        )
+        info.SetName("Informacoes e configuracao da conversao")
+        outer.Add(info, 1, wx.EXPAND | wx.ALL, 10)
+        outer.Add(wx.StaticText(panel, label="Nome do arquivo de saida (a extensao .sty sera acrescentada):"), 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+        self.filename = wx.TextCtrl(panel, value=default_filename)
+        self.filename.SetName("Nome do arquivo STY que sera criado")
+        outer.Add(self.filename, 0, wx.EXPAND | wx.ALL, 10)
+        folder = wx.StaticText(panel, label=f"Pasta de destino: {output_dir}")
+        folder.SetName(f"Pasta onde o arquivo convertido sera salvo: {output_dir}")
+        folder.Wrap(630)
+        outer.Add(folder, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        # Os botoes precisam ter o mesmo pai (panel) dos demais controles
+        # gerenciados por este sizer. CreateButtonSizer() cria botoes filhos
+        # do wx.Dialog; adiciona-los ao sizer do panel provoca a assertion
+        # CheckExpectedParentIs/SetContainingWindow no wxPython.
+        button_row = wx.BoxSizer(wx.HORIZONTAL)
+        button_row.AddStretchSpacer(1)
+
+        self.cancel_button = wx.Button(panel, id=wx.ID_CANCEL, label="Cancelar")
+        self.cancel_button.SetName("Cancelar a conversao e fechar esta janela")
+        self.cancel_button.Bind(wx.EVT_BUTTON, self._on_cancel)
+        button_row.Add(self.cancel_button, 0, wx.RIGHT, 8)
+
+        self.ok_button = wx.Button(panel, id=wx.ID_OK, label="Converter")
+        self.ok_button.SetName("Confirmar o nome do arquivo e iniciar a conversao")
+        self.ok_button.SetDefault()
+        self.ok_button.Bind(wx.EVT_BUTTON, self._on_ok)
+        button_row.Add(self.ok_button, 0)
+
+        outer.Add(button_row, 0, wx.EXPAND | wx.ALL, 10)
+        panel.SetSizer(outer)
+        self.SetMinSize((700, 430))
+        self.SetSize((740, 500))
+        self.filename.SetFocus()
+        self.filename.SetSelection(-1, -1)
+
+    def _on_ok(self, event):
+        if self.IsModal():
+            self.EndModal(wx.ID_OK)
+
+    def _on_cancel(self, event):
+        if self.IsModal():
+            self.EndModal(wx.ID_CANCEL)
+
+    def get_filename(self):
+        name = self.filename.GetValue().strip()
+        name = re.sub(r'[<>:"/\\|?*]', '_', name).strip(' .')
+        if not name:
+            raise ValueError("Digite um nome valido para o arquivo de saida.")
+        if not name.lower().endswith('.sty'):
+            name += '.sty'
+        return name
+
+
 class ConverterFrame(wx.Frame):
     """Conversor de um STY, com selecao expansivel e previa ao estilo do teclado."""
 
     def __init__(self, source_path=None, analysis=None, on_home=None, on_player=None,
-                 track_adjustments=None):
+                 track_adjustments=None, playback_preferences=None):
         super().__init__(
             None,
-            title="Conversor Yamaha SX600 para PSR-E483",
+            title="Conversor Yamaha SFF1 para PSR-E483",
             size=(1060, 960),
         )
         self.SetMinSize((900, 720))
@@ -1194,6 +1265,7 @@ class ConverterFrame(wx.Frame):
         self.track_adjustments = track_adjustments if isinstance(track_adjustments, dict) else {
             "voice_overrides": {}, "channel_volumes": {}
         }
+        self.playback_preferences = playback_preferences if isinstance(playback_preferences, dict) else {}
         self._navigating = False
         self.closing = False
 
@@ -1266,7 +1338,7 @@ class ConverterFrame(wx.Frame):
         self.home_button.Bind(wx.EVT_BUTTON, self.on_go_home)
         outer.Add(self.home_button, 0, wx.ALL, 8)
 
-        title = wx.StaticText(panel, label="CONVERSOR YAMAHA SX600 PARA PSR-E483")
+        title = wx.StaticText(panel, label="CONVERSOR YAMAHA SFF1 PARA PSR-E483")
         title_font = title.GetFont()
         title_font.SetPointSize(title_font.GetPointSize() + 2)
         title_font.SetWeight(wx.FONTWEIGHT_BOLD)
@@ -1301,7 +1373,10 @@ class ConverterFrame(wx.Frame):
         self.volume_spin = wx.SpinCtrl(
             panel, min=0, max=100, initial=VOLUME_REDUCTION_PERCENT, size=(100, -1)
         )
-        self.volume_spin.SetName("Percentual de reducao do volume CC7, de zero a cem, padrao cinquenta")
+        self.volume_spin.SetName("Percentual de reducao do volume CC7, de zero a cem; valor herdado do reprodutor")
+        inherited_reduction = self.playback_preferences.get("reduction_percent")
+        if inherited_reduction is not None:
+            self.volume_spin.SetValue(max(0, min(100, int(inherited_reduction))))
         volume_row.Add(self.volume_spin, 0, wx.ALIGN_CENTER_VERTICAL)
         volume_row.Add(
             wx.StaticText(panel, label="Padrao: 50%. Digite ou ajuste de 0 a 100."),
@@ -1318,7 +1393,7 @@ class ConverterFrame(wx.Frame):
         self.remap_check.SetName(
             "Ajustar somente timbres com banco nao reconhecido no PSR-E483; manter os demais"
         )
-        self.remap_check.SetValue(True)
+        self.remap_check.SetValue(bool(self.playback_preferences.get("remap_voices", True)))
         options_box.Add(self.remap_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 7)
         remap_note = wx.StaticText(
             panel,
@@ -1457,6 +1532,16 @@ class ConverterFrame(wx.Frame):
         )
         self.details.SetName("Analise de compatibilidade, timbres e observacoes do arquivo")
         outer.Add(self.details, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        compatibility_label = wx.StaticText(panel, label="TIMBRES INCOMPATIVEIS E SUBSTITUICOES SUGERIDAS:")
+        outer.Add(compatibility_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.compatibility_details = wx.TextCtrl(
+            panel, value=self.format_voice_compatibility(),
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+            size=(-1, 105),
+        )
+        self.compatibility_details.SetName("Lista de trilhas com timbres incompatíveis e substituicoes propostas para o PSR-E483")
+        outer.Add(self.compatibility_details, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         action_row = wx.BoxSizer(wx.HORIZONTAL)
         self.convert_button = wx.Button(panel, label="Converter arquivo STY")
@@ -1833,6 +1918,25 @@ class ConverterFrame(wx.Frame):
     # --------------------------------------------------------
     # Analise do arquivo
     # --------------------------------------------------------
+    def format_voice_compatibility(self):
+        """Lista timbres que o mapeador compartilhado precisara substituir."""
+        try:
+            events = self.analysis.get("events", []) if isinstance(self.analysis, dict) else []
+            inventory = extract_style_track_inventory(events, style_format="SFF1")
+            changed = [item for item in inventory if item.get("default_changed")]
+            if not changed:
+                return "Nenhum timbre incompatível identificado na analise atual. Os timbres reconhecidos serao preservados."
+            lines = [f"{len(changed)} trilha(s) com substituicao automatica prevista:"]
+            for item in changed:
+                lines.append(
+                    f"{item['part_name']} (canal {item['channel']}): {item['source_name']} "
+                    f"[MSB {item['source_msb']}, LSB {item['source_lsb']}, PC {item['source_program']}] "
+                    f"-> {item['default_name']} [MSB {item['default_msb']}, LSB {item['default_lsb']}, PC {item['default_program']}]"
+                )
+            return "\n".join(lines)
+        except Exception as error:
+            return f"Nao foi possivel montar a previa de compatibilidade: {error}"
+
     def format_details(self, analysis):
         lines = [
             f"Situacao: {analysis.get('status', 'Nao analisada')}",
@@ -2291,7 +2395,7 @@ class ConverterFrame(wx.Frame):
             return
 
         output_root = self.source_path.parent / OUTPUT_FOLDER_NAME
-        destination = self.unique_destination(output_root / f"{self.source_path.stem}_E483.sty")
+        default_filename = f"{self.source_path.stem}_E483.sty"
 
         mapping_lines = [
             "Introducao: " + (selected_intro or "Nenhuma"),
@@ -2304,21 +2408,24 @@ class ConverterFrame(wx.Frame):
                 "Virada B: " + (selected_fill_b or "Nenhuma"),
             ])
         mapping_lines.append("Finalizacao: " + (selected_ending or "Nenhuma"))
+        compatibility = self.format_voice_compatibility()
         confirmation = (
-            f"Arquivo: {self.source_path.name}\n\n"
+            f"Arquivo de origem: {self.source_path.name}\n\n"
             + "\n".join(mapping_lines)
             + f"\n\nReducao de volume CC7: {reduction}%"
-            + f"\n\nArquivo de saida:\n{destination}"
-            + "\n\nDeseja iniciar a conversao?"
+            + "\n\n" + compatibility
+            + "\n\nConfira as informacoes, escolha o nome do arquivo e confirme."
         )
-        answer = wx.MessageBox(
-            confirmation,
-            "Confirmar conversao",
-            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
-            self,
+        dialog = ConversionConfirmDialog(
+            self, "Confirmar conversao", confirmation, default_filename, output_root
         )
-        if answer != wx.YES:
-            return
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            output_name = dialog.get_filename()
+        finally:
+            dialog.Destroy()
+        destination = self.unique_destination(output_root / output_name)
 
         self.convert_button.Disable()
         self.status.SetLabel("Convertendo o arquivo STY. Aguarde a conclusao.")
@@ -2343,7 +2450,7 @@ class ConverterFrame(wx.Frame):
             output_root.mkdir(parents=True, exist_ok=True)
             report_path = output_root / "Relatorio_conversao.txt"
             report_lines = [
-                "RELATORIO DE CONVERSAO SX600 PARA PSR-E483",
+                "RELATORIO DE CONVERSAO STY SFF1 PARA PSR-E483",
                 f"Arquivo de origem: {self.source_path}",
                 f"Arquivo convertido: {result['destination']}",
                 f"Reducao CC7 aplicada: {reduction}%",
@@ -2389,12 +2496,29 @@ class ConverterFrame(wx.Frame):
                 report_lines.append("TIMBRES INCOMPATIVEIS AJUSTADOS INDIVIDUALMENTE:")
                 for item in result["remapped"]:
                     report_lines.append(
-                        f"Canal {item['channel']}: {item['family']} - "
-                        f"MSB {item['source_msb']}/LSB {item['source_lsb']} "
-                        f"-> MSB {item['target_msb']}/LSB {item['target_lsb']}; "
-                        f"Program Change {item['program']} -> {item['target_program']}"
+                        f"{item.get('part_name', 'Parte nao identificada')} - Canal {item['channel']}: "
+                        f"{item.get('source_name', item['family'])} "
+                        f"(MSB {item['source_msb']}/LSB {item['source_lsb']}/PC {item['program']}) "
+                        f"-> {item.get('target_name', 'Timbre substituto')} "
+                        f"(MSB {item['target_msb']}/LSB {item['target_lsb']}/PC {item['target_program']}). "
+                        f"Motivo: {item.get('method', 'incompatibilidade de banco/timbre')}"
                     )
             report_path.write_text("\n".join(report_lines), encoding="utf-8")
+            if hasattr(self, "details"):
+                self.details.SetValue("\n".join(report_lines))
+            if result["remapped"]:
+                compatibility_lines = ["SUBSTITUICOES REALIZADAS NESTA CONVERSAO:"]
+                for item in result["remapped"]:
+                    compatibility_lines.append(
+                        f"{item.get('part_name', 'Parte nao identificada')} - Canal {item['channel']}: "
+                        f"{item.get('source_name', item.get('family', 'Timbre original'))} -> "
+                        f"{item.get('target_name', 'Timbre substituto')} ({item.get('method', 'incompatibilidade')})"
+                    )
+                self.compatibility_details.SetValue("\n".join(compatibility_lines))
+            else:
+                self.compatibility_details.SetValue(
+                    "Nesta conversao, nenhum timbre precisou ser substituido automaticamente."
+                )
 
             self.status.SetLabel(f"Conversao concluida: {result['destination'].name}")
             self.SetStatusText("Arquivo convertido com sucesso.")

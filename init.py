@@ -204,7 +204,9 @@ class ApplicationController:
             wx.CallAfter(restore_native)
         self.activate_frame(frame)
 
-    def show_converter(self) -> None:
+    def show_converter(self, preferences=None) -> None:
+        if preferences is not None:
+            self.playback_preferences = dict(preferences)
         if self.current_path is None or self.playback_analysis is None:
             raise RuntimeError("Primeiro carregue um arquivo STY na tela inicial.")
 
@@ -243,6 +245,7 @@ class ApplicationController:
             on_home=self.show_home,
             on_player=self.show_player,
             track_adjustments=self.track_adjustments,
+            playback_preferences=self.playback_preferences,
         )
         apply_dark_theme(frame)
         self.activate_frame(frame)
@@ -281,9 +284,9 @@ class MainFrame(wx.Frame):
 
         subtitle = wx.StaticText(
             panel,
-            label="Reprodutor de ritmos e conversor SX600 para PSR-E483",
+            label="Reprodutor de ritmos e conversor Yamaha STY para PSR-E483",
         )
-        subtitle.SetName("Subtitulo: Reprodutor de ritmos e conversor SX600 para PSR-E483")
+        subtitle.SetName("Subtitulo: Reprodutor de ritmos e conversor Yamaha STY para PSR-E483")
         subtitle.Wrap(850)
         main.Add(subtitle, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
 
@@ -356,8 +359,8 @@ class MainFrame(wx.Frame):
         self.player_button.Disable()
         actions_row.Add(self.player_button, 0, wx.RIGHT, 8)
 
-        self.converter_button = wx.Button(panel, label="Abrir conversor SX600 para E483")
-        self.converter_button.SetName("Abrir conversor Yamaha SX600 para PSR-E483")
+        self.converter_button = wx.Button(panel, label="Abrir conversor SFF1 para E483")
+        self.converter_button.SetName("Abrir conversor Yamaha SFF1 para PSR-E483")
         self.converter_button.SetToolTip(
             "Abre o conversor com o arquivo STY que ja foi carregado nesta tela."
         )
@@ -405,9 +408,9 @@ class MainFrame(wx.Frame):
             self.converter_button.SetName("Abrir conversor SFF2/SFF GE para PSR-E483")
             self.converter_button.SetToolTip("Abre o conversor experimental SFF2/SFF GE para PSR-E483.")
         else:
-            self.converter_button.SetLabel("Abrir conversor SX600 para E483")
-            self.converter_button.SetName("Abrir conversor Yamaha SX600 para PSR-E483")
-            self.converter_button.SetToolTip("Abre o conversor do arquivo SFF1 carregado para o PSR-E483.")
+            self.converter_button.SetLabel("Abrir conversor SFF1 para E483")
+            self.converter_button.SetName("Abrir conversor Yamaha SFF1 para PSR-E483")
+            self.converter_button.SetToolTip("Abre o conversor do Style SFF1 carregado para o PSR-E483.")
         self.status.SetLabel(
             f"Arquivo carregado: {self.current_path.name}. " +
             ("Formato SFF2/SFF GE; conversao experimental disponivel. " if is_sff2 else "") +
@@ -495,8 +498,8 @@ class MainFrame(wx.Frame):
             self.converter_button.SetName("Abrir conversor SFF2/SFF GE para PSR-E483")
             self.converter_button.SetToolTip("Abre o conversor experimental SFF2/SFF GE para PSR-E483.")
         else:
-            self.converter_button.SetLabel("Abrir conversor SX600 para E483")
-            self.converter_button.SetName("Abrir conversor Yamaha SX600 para PSR-E483")
+            self.converter_button.SetLabel("Abrir conversor SFF1 para E483")
+            self.converter_button.SetName("Abrir conversor Yamaha SFF1 para PSR-E483")
 
         status_message = (
             f"Arquivo carregado: {path.name}. Formato {playback_analysis.get('style_format_label', style_format)}. "
@@ -618,7 +621,7 @@ class MainFrame(wx.Frame):
             (
                 "Escolha Abrir reprodutor. O conversor SFF2 sera implementado posteriormente."
                 if playback.get("style_format") == "SFF2"
-                else "Escolha Abrir reprodutor ou Abrir conversor SX600 para E483."
+                else "Escolha Abrir reprodutor ou Abrir conversor SFF1 para E483."
             ),
         ])
         return "\n".join(lines)

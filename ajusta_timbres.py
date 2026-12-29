@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-AJUSTADOR DE RITMOS YAMAHA PSR-E483 — VERSAO 5.0 COM PREVIA MIDI EM LOOP
+AJUSTADOR DE RITMOS YAMAHA PSR-E483 — VERSAO 5.1 COM CATALOGO EXPANSIVEL
 
 Interface principal:
 - Selecionar arquivo STY.
@@ -44,7 +44,11 @@ import wx
 try:
     import reproduzir
     import reprodutor_sff2
-    from yamaha_timbres import extract_style_track_inventory
+    from yamaha_timbres import (
+        extract_style_track_inventory,
+        resolve_e483_voice,
+        get_e483_voice_options,
+    )
 except Exception as import_error:
     reproduzir = None
     reprodutor_sff2 = None
@@ -52,174 +56,6 @@ except Exception as import_error:
     MODULE_IMPORT_ERROR = import_error
 else:
     MODULE_IMPORT_ERROR = None
-
-
-# ============================================================
-# TIMBRES DO PSR-E483 — LISTA DO AJUSTADOR 4.0
-# Formato: (nome, categoria, MSB, LSB, Program Change)
-# Program Change ja convertido para 0-127.
-# ============================================================
-
-VOICES = [
-    # PIANOS
-    ("Live! Concert Grand Piano", "Piano", 0, 115, 0),
-    ("Rock Piano", "Piano", 0, 113, 1),
-    ("Warm Piano", "Piano", 0, 117, 0),
-    ("Ambient Piano", "Piano", 104, 9, 0),
-    ("Stereo Grand Piano", "Piano", 0, 112, 0),
-    ("Bright Piano", "Piano", 0, 112, 1),
-    ("MIDI Grand Piano", "Piano", 0, 112, 2),
-    ("Ballad Comp & Piano", "Piano", 0, 127, 0),
-    ("Soft Piano Pad", "Piano", 104, 51, 0),
-
-    # PIANOS ELÉTRICOS
-    ("Cool! Suitcase Electric Piano", "Piano elétrico", 0, 118, 4),
-    ("Stage Electric Piano", "Piano elétrico", 0, 117, 4),
-    ("Vintage Electric Piano", "Piano elétrico", 0, 116, 4),
-    ("Funky Electric Piano", "Piano elétrico", 0, 112, 4),
-    ("DX Modern Electric Piano", "Piano elétrico", 0, 112, 5),
-    ("Chorus Smooth Electric Piano", "Piano elétrico", 104, 36, 4),
-
-    # ÓRGÃOS
-    ("Cool! Organ", "Órgão", 0, 118, 18),
-    ("Cool! Rotor Organ", "Órgão", 0, 117, 18),
-    ("Jazz Organ 1", "Órgão", 0, 112, 16),
-    ("Jazz Organ 2", "Órgão", 0, 113, 16),
-    ("Rock Organ", "Órgão", 0, 112, 18),
-    ("Cathedral", "Órgão", 0, 122, 19),
-    ("Small Organ", "Órgão", 0, 113, 19),
-    ("Pipe Organ", "Órgão", 0, 112, 19),
-    ("Reed Organ", "Órgão", 0, 112, 20),
-
-    # ACORDEÕES
-    ("Musette Accordion", "Acordeão", 0, 112, 21),
-    ("Tutti Accordion", "Acordeão", 0, 113, 21),
-    ("Bandoneon", "Acordeão", 0, 113, 23),
-
-    # GUITARRAS
-    ("Nylon Guitar 1", "Guitarra", 0, 0, 24),
-    ("Nylon Guitar 2", "Guitarra", 0, 16, 24),
-    ("Nylon Guitar 3", "Guitarra", 0, 25, 24),
-    ("Steel Guitar 1", "Guitarra", 0, 0, 25),
-    ("Jazz Guitar", "Guitarra", 0, 0, 26),
-    ("Clean Guitar", "Guitarra", 0, 0, 27),
-    ("Chorus Guitar", "Guitarra", 0, 32, 27),
-    ("Muted Guitar", "Guitarra", 0, 0, 28),
-    ("Overdriven Guitar", "Guitarra", 0, 0, 28),
-    ("Funk Guitar", "Guitarra", 0, 40, 28),
-
-    # BAIXOS
-    ("Acoustic Bass", "Baixo", 0, 0, 32),
-    ("Finger Bass 1", "Baixo", 0, 0, 33),
-    ("Finger Bass 2", "Baixo", 0, 18, 33),
-    ("Pick Bass", "Baixo", 0, 0, 34),
-    ("Fretless Bass 1", "Baixo", 0, 0, 35),
-    ("Fretless Bass 2", "Baixo", 0, 32, 35),
-    ("Slap Bass 1", "Baixo", 0, 0, 36),
-    ("Synth Bass 1", "Baixo", 0, 0, 38),
-    ("Synth Bass 1 Dark", "Baixo", 0, 18, 38),
-    ("Fast Resonant Bass", "Baixo", 0, 20, 38),
-    ("Acid Bass", "Baixo", 0, 24, 38),
-    ("Clavi Bass", "Baixo", 0, 35, 38),
-    ("Techno Synth Bass", "Baixo", 0, 40, 38),
-    ("Orbit Bass", "Baixo", 0, 64, 38),
-    ("Square Bass", "Baixo", 0, 65, 38),
-
-    # CORDAS
-    ("Live! Strings", "Cordas", 0, 117, 49),
-    ("Studio Strings", "Cordas", 104, 23, 48),
-    ("Strings", "Cordas", 0, 112, 48),
-    ("Chamber Strings", "Cordas", 0, 112, 49),
-    ("Marcato Strings", "Cordas", 0, 115, 49),
-    ("Slow Strings", "Cordas", 0, 113, 49),
-    ("Tremolo Strings", "Cordas", 0, 112, 44),
-    ("Slow Tremolo Strings", "Cordas", 0, 8, 44),
-    ("Pizzicato Strings", "Cordas", 0, 0, 45),
-    ("Synth Strings", "Cordas", 0, 112, 50),
-    ("Violin", "Cordas", 0, 0, 40),
-    ("Viola", "Cordas", 0, 0, 40),
-    ("Cello", "Cordas", 0, 0, 41),
-    ("Contrabass", "Cordas", 0, 0, 42),
-
-    # CORAL
-    ("Choir Aahs 1", "Coral", 0, 0, 52),
-    ("Stereo Choir", "Coral", 0, 3, 52),
-    ("Mellow Choir", "Coral", 0, 32, 52),
-    ("Choir Aahs 2", "Coral", 0, 16, 52),
-    ("Choir Strings", "Coral", 0, 40, 52),
-    ("Voice Oohs", "Coral", 0, 0, 53),
-    ("Synth Voice 1", "Coral", 0, 0, 54),
-    ("Choral", "Coral", 0, 41, 54),
-
-    # PADS NATIVOS
-    ("RS Analog Pad", "Pads", 0, 126, 89),
-    ("RS Synth Pad", "Pads", 0, 123, 89),
-    ("RS Warm Pad", "Pads", 0, 113, 91),
-    ("RS Short Resonance", "Pads", 0, 116, 90),
-    ("RS Noise Pad", "Pads", 0, 124, 89),
-    ("RS Tekno Man", "Pads", 0, 125, 89),
-    ("Atmospheric Pad", "Pads", 104, 35, 90),
-    ("Sweet Heaven", "Pads", 0, 118, 88),
-    ("Dream Heaven", "Pads", 0, 121, 88),
-    ("Symbiont", "Pads", 0, 113, 88),
-    ("Stardust", "Pads", 0, 112, 98),
-    ("Xenon Pad", "Pads", 0, 112, 91),
-    ("Equinox", "Pads", 0, 112, 94),
-    ("Fantasia", "Pads", 0, 112, 88),
-    ("Dark Moon", "Pads", 0, 113, 89),
-    ("Brightness", "Pads", 0, 112, 100),
-    ("Bell Pad", "Pads", 0, 113, 100),
-
-    # OUTROS PADS DA LISTA DO PSR-E483
-    ("Warm Pad", "Pads", 0, 0, 89),
-    ("Thick Pad", "Pads", 0, 16, 89),
-    ("Soft Pad", "Pads", 0, 17, 89),
-    ("Sine Pad", "Pads", 0, 18, 89),
-    ("Horn Pad", "Pads", 0, 64, 89),
-    ("Rotary Strings", "Pads", 0, 65, 89),
-    ("Poly Synth Pad", "Pads", 0, 0, 90),
-    ("Poly Pad 80", "Pads", 0, 64, 90),
-    ("Click Pad", "Pads", 0, 65, 90),
-    ("Analog Pad", "Pads", 0, 66, 90),
-    ("Square Pad", "Pads", 0, 67, 90),
-    ("Choir Pad", "Pads", 0, 0, 91),
-    ("Heaven", "Pads", 0, 64, 91),
-    ("Bowed Pad", "Pads", 0, 0, 92),
-    ("Glacier", "Pads", 0, 64, 92),
-    ("Glass Pad", "Pads", 0, 65, 92),
-    ("Halo Pad", "Pads", 0, 0, 94),
-    ("Sweep Pad", "Pads", 0, 0, 95),
-
-    # METAIS
-    ("Trumpet 1", "Metais", 0, 0, 56),
-    ("Trumpet 2", "Metais", 0, 16, 56),
-    ("Trombone 1", "Metais", 0, 0, 57),
-    ("Trombone 2", "Metais", 0, 18, 57),
-    ("French Horn", "Metais", 0, 0, 59),
-    ("Tuba", "Metais", 0, 0, 58),
-
-    # SOPROS
-    ("Tenor Sax", "Sopros", 0, 112, 66),
-    ("Alto Sax", "Sopros", 0, 112, 65),
-    ("Clarinet", "Sopros", 0, 112, 71),
-    ("Oboe", "Sopros", 0, 112, 68),
-    ("Flute", "Sopros", 0, 112, 73),
-    ("Pan Flute", "Sopros", 0, 112, 75),
-
-    # BATERIA
-    ("Real Drum Kit", "Bateria", 127, 0, 91),
-    ("HipHop Kit", "Bateria", 127, 0, 102),
-    ("Dubstep Kit", "Bateria", 127, 0, 103),
-    ("Punchy Kit", "Bateria", 127, 0, 104),
-    ("Trap Kit", "Bateria", 127, 0, 105),
-    ("Power Kit", "Bateria", 127, 0, 87),
-    ("Standard Kit 1", "Bateria", 127, 0, 0),
-    ("Standard Kit 2", "Bateria", 127, 0, 1),
-    ("Room Kit", "Bateria", 127, 0, 8),
-    ("Rock Kit", "Bateria", 127, 0, 16),
-    ("Electronic Kit", "Bateria", 127, 0, 24),
-    ("House Kit", "Bateria", 127, 0, 64),
-]
 
 
 # ============================================================
@@ -296,53 +132,79 @@ def display_part(part_name: str, channel: int) -> tuple[str, str]:
     return (f"Canal {channel}", str(part_name or "Parte MIDI"))
 
 
-def allowed_categories(item: dict) -> set[str]:
-    role = str(item.get("part_role", "other")).lower()
-    channel = int(item.get("channel", 0))
-    if role == "other":
-        role = {
-            9: "drums", 10: "drums", 11: "bass", 12: "chord",
-            13: "chord", 14: "pad", 15: "phrase", 16: "phrase",
-        }.get(channel, role)
-
-    if role == "drums":
-        return {"Bateria"}
-    if role == "bass":
-        return {"Baixo"}
-    if role == "pad":
-        return {"Pads", "Cordas", "Coral", "Piano", "Orgao"}
-    return {
-        "Piano", "Piano eletrico", "Orgao", "Acordeao", "Guitarra",
-        "Baixo", "Cordas", "Coral", "Pads", "Metais", "Sopros",
-    }
-
-
-CATEGORY_NORMALIZATION = {
-    "Piano elétrico": "Piano eletrico",
-    "Órgão": "Orgao",
-    "Acordeão": "Acordeao",
-}
+def voice_category(program: int, name: str = "") -> str:
+    """Classifica um timbre pela familia General MIDI do Program Change."""
+    program = max(0, min(127, int(program)))
+    if 0 <= program <= 7:
+        return "Pianos"
+    if 8 <= program <= 15:
+        return "Percussao afinada"
+    if 16 <= program <= 20:
+        return "Orgaos"
+    if 21 <= program <= 23:
+        return "Acordeoes e harmonicas"
+    if 24 <= program <= 31:
+        return "Guitarras"
+    if 32 <= program <= 39:
+        return "Baixos"
+    if 40 <= program <= 51:
+        return "Cordas"
+    if 52 <= program <= 55:
+        return "Corais e vozes"
+    if 56 <= program <= 63:
+        return "Metais"
+    if 64 <= program <= 79:
+        return "Sopros"
+    if 80 <= program <= 87:
+        return "Synth leads"
+    if 88 <= program <= 95:
+        return "Pads e sintetizadores"
+    if 96 <= program <= 103:
+        return "Efeitos sonoros"
+    if 104 <= program <= 111:
+        return "Instrumentos etnicos"
+    if 112 <= program <= 119:
+        return "Percussoes"
+    return "Efeitos especiais"
 
 
 def build_voice_options(item: dict) -> list[dict]:
-    allowed = allowed_categories(item)
+    """Retorna o catalogo amplo do E483, sem restringir as partes melodicas.
+
+    Rhy1/Rhy2 continuam recebendo somente kits de bateria. Para baixo,
+    acordes, Pad e Phrase, todas as familias melodicas ficam disponiveis,
+    inclusive guitarras, orgaos, metais, sopros, cordas e sintetizadores.
+    """
+    channel = int(item.get("channel", 0))
+    part_name = str(item.get("part_name", ""))
+    raw_options = get_e483_voice_options(part_name, channel)
+    normalized_part_name = compact_name(part_name)
+    is_drums = (
+        str(item.get("part_role", "")).lower() == "drums"
+        or normalized_part_name.startswith(("rhy", "drum"))
+        or "rhythm" in normalized_part_name
+        or "percuss" in normalized_part_name
+    )
     options = []
-    seen_labels = set()
-    for voice_name, category, msb, lsb, pc in VOICES:
-        normalized_category = CATEGORY_NORMALIZATION.get(category, category)
-        if normalized_category not in allowed:
+    seen_patches = set()
+
+    for raw in raw_options:
+        msb = int(raw["msb"])
+        lsb = int(raw["lsb"])
+        program = int(raw["program"])
+        patch = (msb, lsb, program)
+        if patch in seen_patches:
             continue
-        label = f"{category} — {voice_name}"
-        if label in seen_labels:
-            continue
-        seen_labels.add(label)
+        seen_patches.add(patch)
+        name = str(raw.get("name") or f"Program Change {program + 1}")
+        category = "Baterias" if is_drums else voice_category(program, name)
         options.append({
-            "name": voice_name,
+            "name": name,
             "category": category,
-            "label": label,
-            "msb": int(msb),
-            "lsb": int(lsb),
-            "program": int(pc),
+            "label": f"{category} — {name}",
+            "msb": msb,
+            "lsb": lsb,
+            "program": program,
         })
 
     default_tuple = (
@@ -351,17 +213,32 @@ def build_voice_options(item: dict) -> list[dict]:
         int(item["default_program"]),
     )
     if not any(
-        (o["msb"], o["lsb"], o["program"]) == default_tuple
-        for o in options
+        (option["msb"], option["lsb"], option["program"]) == default_tuple
+        for option in options
     ):
-        options.insert(0, {
-            "name": str(item.get("default_name", "Timbre atual")),
-            "category": "Timbre atual",
-            "label": f"Timbre atual — {item.get('default_name', 'Timbre atual')}",
+        name = str(item.get("default_name", "Timbre atual"))
+        category = "Baterias" if is_drums else voice_category(default_tuple[2], name)
+        options.append({
+            "name": name,
+            "category": category,
+            "label": f"{category} — {name} (timbre atual do arquivo)",
             "msb": default_tuple[0],
             "lsb": default_tuple[1],
             "program": default_tuple[2],
         })
+
+    category_order = [
+        "Pianos", "Percussao afinada", "Orgaos", "Acordeoes e harmonicas",
+        "Guitarras", "Baixos", "Cordas", "Corais e vozes", "Metais",
+        "Sopros", "Synth leads", "Pads e sintetizadores", "Efeitos sonoros",
+        "Instrumentos etnicos", "Percussoes", "Efeitos especiais", "Baterias",
+    ]
+    order = {name: index for index, name in enumerate(category_order)}
+    options.sort(key=lambda option: (
+        order.get(option["category"], len(order)),
+        option["name"].casefold(),
+        option["msb"], option["lsb"], option["program"],
+    ))
     return options
 
 
@@ -622,7 +499,7 @@ def process_sty(path: Path, reductions: dict, voice_changes: dict, overwrite=Fal
 class VoiceSelectionDialog(wx.Dialog):
     """Lista de caixas de selecao; cada escolha inicia a previa em loop."""
 
-    def __init__(self, parent, display_name, options, selected_index, on_selection, on_confirm):
+    def __init__(self, parent, display_name, options, selected_index, on_selection, on_confirm, on_hotkey_play_pause=None, on_hotkey_solo=None):
         style = wx.DEFAULT_DIALOG_STYLE & ~wx.CLOSE_BOX
         style |= wx.RESIZE_BORDER
         super().__init__(
@@ -635,6 +512,8 @@ class VoiceSelectionDialog(wx.Dialog):
         self.selected_index = max(0, min(int(selected_index), len(self.options) - 1)) if self.options else -1
         self.on_selection = on_selection
         self.on_confirm = on_confirm
+        self.on_hotkey_play_pause = on_hotkey_play_pause
+        self.on_hotkey_solo = on_hotkey_solo
         self.choice_checks = []
 
         panel = wx.Panel(self)
@@ -643,12 +522,13 @@ class VoiceSelectionDialog(wx.Dialog):
             panel,
             label=(
                 f"Selecione o timbre para {display_name}. "
-                "Ao marcar uma opcao, a sequencia de teste comeca a tocar e fica em loop. "
-                "Pressione OK para interromper a reproducao e confirmar."
+                "Expanda uma categoria para consultar os instrumentos. Ao marcar uma opcao, "
+                "a sequencia de teste comeca a tocar e fica em loop. Pressione OK para confirmar."
             ),
         )
         heading.SetName(
             f"Selecao de timbre para {display_name}. "
+            "As opcoes estao organizadas em categorias expansivas. "
             "Marque uma caixa para ouvir em loop. Pressione OK para parar e confirmar."
         )
         heading.Wrap(700)
@@ -658,29 +538,69 @@ class VoiceSelectionDialog(wx.Dialog):
         self.options_panel.SetName(f"Lista de timbres para {display_name}")
         self.options_panel.SetScrollRate(0, 24)
         options_sizer = wx.BoxSizer(wx.VERTICAL)
-
+        self.category_panes = {}
+        grouped_options = {}
         for index, option in enumerate(self.options):
-            label = (
-                f"{option['label']} — MSB {option['msb']}, "
-                f"LSB {option['lsb']}, Program Change {option['program']}"
+            grouped_options.setdefault(str(option.get("category", "Outros")), []).append(
+                (index, option)
             )
-            checkbox = wx.CheckBox(
+
+        category_order = [
+            "Pianos", "Percussao afinada", "Orgaos", "Acordeoes e harmonicas",
+            "Guitarras", "Baixos", "Cordas", "Corais e vozes", "Metais",
+            "Sopros", "Synth leads", "Pads e sintetizadores", "Efeitos sonoros",
+            "Instrumentos etnicos", "Percussoes", "Efeitos especiais", "Baterias",
+        ]
+        categories = [name for name in category_order if name in grouped_options]
+        categories.extend(sorted(set(grouped_options).difference(categories)))
+        selected_category = (
+            str(self.options[self.selected_index].get("category", ""))
+            if 0 <= self.selected_index < len(self.options) else None
+        )
+
+        for category in categories:
+            category_items = grouped_options[category]
+            pane = wx.CollapsiblePane(
                 self.options_panel,
-                id=wx.ID_ANY,
-                label=label,
-                style=wx.CHK_2STATE,
+                label=f"{category} ({len(category_items)} timbres)",
+                style=wx.CP_DEFAULT_STYLE,
             )
-            checkbox.SetName(
-                f"{option['label']} para {display_name}; MSB {option['msb']}; "
-                f"LSB {option['lsb']}; Program Change {option['program']}"
+            pane.SetName(
+                f"Categoria {category}, com {len(category_items)} timbres. "
+                "Use Enter ou Espaco para expandir ou recolher."
             )
-            checkbox.SetValue(index == self.selected_index)
-            checkbox.Bind(
-                wx.EVT_CHECKBOX,
-                lambda event, option_index=index: self._on_choice(event, option_index),
-            )
-            self.choice_checks.append(checkbox)
-            options_sizer.Add(checkbox, 0, wx.ALL | wx.ALIGN_LEFT, 5)
+            pane.Bind(wx.EVT_COLLAPSIBLEPANE_CHANGED, self._on_category_pane_changed)
+            pane_window = pane.GetPane()
+            pane_sizer = wx.BoxSizer(wx.VERTICAL)
+
+            for index, option in category_items:
+                checkbox_label = (
+                    f"{option['name']} — MSB {option['msb']}, "
+                    f"LSB {option['lsb']}, Program Change MIDI {option['program']}"
+                )
+                checkbox = wx.CheckBox(
+                    pane_window,
+                    id=wx.ID_ANY,
+                    label=checkbox_label,
+                    style=wx.CHK_2STATE,
+                )
+                checkbox.SetName(
+                    f"{option['name']} da categoria {category} para {display_name}; "
+                    f"MSB {option['msb']}; LSB {option['lsb']}; "
+                    f"Program Change MIDI {option['program']}"
+                )
+                checkbox.SetValue(index == self.selected_index)
+                checkbox.Bind(
+                    wx.EVT_CHECKBOX,
+                    lambda event, option_index=index: self._on_choice(event, option_index),
+                )
+                self.choice_checks.append(checkbox)
+                pane_sizer.Add(checkbox, 0, wx.ALL | wx.ALIGN_LEFT, 5)
+
+            pane_window.SetSizer(pane_sizer)
+            pane.Collapse(category != selected_category)
+            self.category_panes[category] = pane
+            options_sizer.Add(pane, 0, wx.EXPAND | wx.ALL, 3)
 
         if not self.options:
             options_sizer.Add(
@@ -709,12 +629,37 @@ class VoiceSelectionDialog(wx.Dialog):
         self.CentreOnParent()
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self.Bind(wx.EVT_CHAR_HOOK, self._on_key)
+        self._hotkey_play_id = int(wx.NewIdRef())
+        self._hotkey_solo_id = int(wx.NewIdRef())
+        self.SetAcceleratorTable(wx.AcceleratorTable([
+            (wx.ACCEL_NORMAL, wx.WXK_F5, self._hotkey_play_id),
+            (wx.ACCEL_NORMAL, wx.WXK_F6, self._hotkey_solo_id),
+        ]))
+        self.Bind(wx.EVT_MENU, self._run_hotkey_play_pause, id=self._hotkey_play_id)
+        self.Bind(wx.EVT_MENU, self._run_hotkey_solo, id=self._hotkey_solo_id)
 
         if self.choice_checks:
             focus_index = self.selected_index if self.selected_index >= 0 else 0
             wx.CallAfter(self.choice_checks[focus_index].SetFocus)
         else:
             wx.CallAfter(self.ok_button.SetFocus)
+
+    def _on_category_pane_changed(self, event):
+        pane = event.GetEventObject()
+        try:
+            self.options_panel.Layout()
+            self.options_panel.FitInside()
+        except (AttributeError, RuntimeError):
+            pass
+        event.Skip()
+
+    def _run_hotkey_play_pause(self, event):
+        if callable(self.on_hotkey_play_pause):
+            self.on_hotkey_play_pause()
+
+    def _run_hotkey_solo(self, event):
+        if callable(self.on_hotkey_solo):
+            self.on_hotkey_solo()
 
     def _on_choice(self, event, option_index):
         clicked = self.choice_checks[option_index]
@@ -746,6 +691,14 @@ class VoiceSelectionDialog(wx.Dialog):
 
     def _on_key(self, event):
         if event.GetKeyCode() == wx.WXK_ESCAPE:
+            if callable(self.on_confirm) and not self.on_confirm():
+                wx.MessageBox(
+                    "A reproducao ainda esta sendo encerrada. Pressione Esc novamente.",
+                    "Aguardando parada do audio", wx.OK | wx.ICON_INFORMATION, self
+                )
+                return
+            if self.IsModal():
+                self.EndModal(wx.ID_CANCEL)
             return
         event.Skip()
 
@@ -789,9 +742,16 @@ class AdjusterFrame(wx.Frame):
         self.midi_devices: list[tuple[int, str]] = []
         self.midi_output = None
         self.playback_preferences = playback_preferences if isinstance(playback_preferences, dict) else {}
+        try:
+            self.global_reduction_percent = max(
+                0, min(100, int(self.playback_preferences.get("reduction_percent", 0)))
+            )
+        except (TypeError, ValueError):
+            self.global_reduction_percent = 0
         self.current_device_id = self.playback_preferences.get("device_id")
         self.preview_thread: threading.Thread | None = None
         self.preview_stop_event: threading.Event | None = None
+        self.preview_pause_event: threading.Event | None = None
         self.preview_token = 0
         self.sequence_controls: list[dict] = []
         self.preview_solo_channel: int | None = None
@@ -817,6 +777,22 @@ class AdjusterFrame(wx.Frame):
         font.SetWeight(wx.FONTWEIGHT_BOLD)
         title.SetFont(font)
         main.Add(title, 0, wx.ALL, 10)
+
+        self.global_volume_label = wx.StaticText(
+            panel,
+            label=(
+                f"Reducao geral herdada da tela de reproducao: "
+                f"{self.global_reduction_percent}%. Ela e aplicada a todas as trilhas; "
+                "as reducoes individuais abaixo sao adicionais."
+            ),
+        )
+        self.global_volume_label.SetName(
+            "Reducao geral de volume herdada da tela de reproducao: "
+            f"{self.global_reduction_percent} por cento. Aplicada a todas as trilhas, "
+            "em conjunto com a reducao individual de cada trilha."
+        )
+        self.global_volume_label.Wrap(1000)
+        main.Add(self.global_volume_label, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
         file_row = wx.BoxSizer(wx.HORIZONTAL)
         self.file_text = wx.TextCtrl(
@@ -846,22 +822,64 @@ class AdjusterFrame(wx.Frame):
         midi_row.Add(self.refresh_button, 0)
         main.Add(midi_row, 0, wx.EXPAND | wx.ALL, 10)
 
+        # Primeiro ficam as informacoes e instrucoes; as caixas de selecao
+        # da sequencia aparecem logo abaixo, em ordem de leitura visual e
+        # de navegacao pelo teclado.
+        compatibility_label = wx.StaticText(panel, label="COMPATIBILIDADE DE TIMBRES COM O PSR-E483:")
+        main.Add(compatibility_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.compatibility_details = wx.TextCtrl(
+            panel, value="Carregue um Style para analisar os timbres.",
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+            size=(-1, 100),
+        )
+        self.compatibility_details.SetName("Relacao de timbres incompatíveis detectados, trilha e timbre substituto previsto")
+        main.Add(self.compatibility_details, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        instruction = wx.StaticText(
+            panel,
+            label=(
+                "Marque as secoes desejadas e use Reproduzir sequencia selecionada para ouvir o ritmo. "
+                "Em cada trilha, pressione Trocar e marque um timbre para iniciar a previa em loop. "
+                "Ative Ouvir somente a trilha para escutar apenas a parte que esta sendo ajustada. "
+                "Pressione OK na janela de timbres para parar e confirmar. Atalhos: F5 reproduz/pausa; "
+                "F6 ativa/desativa Solo para a proxima troca; Esc fecha esta janela."
+            ),
+        )
+        instruction.Wrap(1000)
+        main.Add(instruction, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+
         # TRECHOS DISPONIVEIS PARA A SEQUENCIA DE TESTE.
         sequence_box = wx.StaticBoxSizer(wx.VERTICAL, panel, "TRECHOS PARA REPRODUCAO")
         sequence_note = wx.StaticText(
             panel,
             label=(
-                "Marque os trechos que deseja ouvir e mantenha a ordem da sequencia. "
-                "Somente trechos encontrados no arquivo ficam disponiveis."
+                "Cada posicao abaixo e uma caixa de selecao independente. Use Tab/Shift+Tab "
+                "para percorrer Introducao, Main A, Viradas, Main B, Main A novamente "
+                "e Finalizacao; pressione Espaco para marcar ou desmarcar. "
+                "Somente posicoes compativeis com secoes encontradas no arquivo ficam disponiveis."
             ),
+        )
+        sequence_note.SetName(
+            "Instrucoes: sete caixas de selecao para escolher os trechos; use Tab e Shift mais Tab para navegar e Espaco para marcar ou desmarcar"
         )
         sequence_note.Wrap(1000)
         sequence_box.Add(sequence_note, 0, wx.ALL, 5)
 
-        self.sequence_panel = wx.Panel(panel)
+        # Sao apenas sete posicoes fixas de sequencia. Um painel comum, com
+        # navegacao por Tab, evita a camada de rolagem que impedia o NVDA de
+        # alcancar/anunciar corretamente as caixas na versao 3.3.1.
+        self.sequence_panel = wx.Panel(panel, style=wx.TAB_TRAVERSAL)
+        self.sequence_panel.SetName(
+            "Painel de selecao dos sete trechos da sequencia de reproducao"
+        )
         self.sequence_sizer = wx.BoxSizer(wx.VERTICAL)
         self.sequence_panel.SetSizer(self.sequence_sizer)
-        sequence_box.Add(self.sequence_panel, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+        sequence_box.Add(
+            self.sequence_panel,
+            0,
+            wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM,
+            5,
+        )
         main.Add(sequence_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         sequence_actions = wx.BoxSizer(wx.HORIZONTAL)
@@ -892,18 +910,6 @@ class AdjusterFrame(wx.Frame):
         )
         self.solo_track_check.SetValue(False)
         main.Add(self.solo_track_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        instruction = wx.StaticText(
-            panel,
-            label=(
-                "Marque os trechos desejados e use Reproduzir sequencia selecionada para ouvir o ritmo. "
-                "Em cada trilha, pressione Trocar e marque um timbre para iniciar a previa em loop. "
-                "Ative Ouvir somente a trilha para escutar apenas a parte que esta sendo ajustada. "
-                "Pressione OK na janela de timbres para parar e confirmar."
-            ),
-        )
-        instruction.Wrap(1000)
-        main.Add(instruction, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
 
         self.scroller = wx.ScrolledWindow(panel, style=wx.VSCROLL)
         self.scroller.SetName("Lista de trilhas, reducao de volume e troca de timbre")
@@ -958,6 +964,7 @@ class AdjusterFrame(wx.Frame):
             )
             self.save_button.SetName("Aplicar reducoes e timbres escolhidos e salvar uma copia do STY")
             self.save_button.Bind(wx.EVT_BUTTON, self.on_save)
+            self.save_button.SetDefault()
             self.save_button.Disable()
             bottom.Add(self.save_button, 0, wx.ALL, 12)
 
@@ -978,6 +985,16 @@ class AdjusterFrame(wx.Frame):
             self.browse_button.Disable()
         self.Maximize(True)
         self.Bind(wx.EVT_CLOSE, self.on_close)
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_frame_key)
+        self._hotkey_play_id = int(wx.NewIdRef())
+        self._hotkey_solo_id = int(wx.NewIdRef())
+        self.SetAcceleratorTable(wx.AcceleratorTable([
+            (wx.ACCEL_NORMAL, wx.WXK_F5, self._hotkey_play_id),
+            (wx.ACCEL_NORMAL, wx.WXK_F6, self._hotkey_solo_id),
+        ]))
+        self.Bind(wx.EVT_MENU, self._hotkey_play_pause, id=self._hotkey_play_id)
+        self.Bind(wx.EVT_MENU, self._hotkey_solo, id=self._hotkey_solo_id)
+        self._update_compatibility_details()
         self._update_controls()
         if not self.integration_mode:
             self.browse_button.SetFocus()
@@ -1057,6 +1074,96 @@ class AdjusterFrame(wx.Frame):
     def on_go_converter(self, event):
         self._navigate(self.on_converter_callback, "conversor")
 
+    def _update_compatibility_details(self):
+        """Mostra origem, incompatibilidade e destino proposto por trilha."""
+        if not hasattr(self, "compatibility_details"):
+            return
+        lines = []
+        for channel, controls in sorted(self.track_controls.items()):
+            item = controls.get("item", {})
+            if not item.get("default_changed"):
+                continue
+            selected = controls["options"][controls["selected_index"]]
+            line = (
+                f"{controls['display_name']}: {item.get('source_name', 'Timbre de origem')} "
+                f"(MSB {item.get('source_msb', 0)}, LSB {item.get('source_lsb', 0)}, PC {item.get('source_program', 0)}) "
+                f"-> substituto automatico: {item.get('default_name', 'Timbre do E483')} "
+                f"(MSB {item.get('default_msb', 0)}, LSB {item.get('default_lsb', 0)}, PC {item.get('default_program', 0)})"
+            )
+            if controls.get("manually_selected"):
+                line += f"\n  Escolha manual atual: {selected['label']} (MSB {selected['msb']}, LSB {selected['lsb']}, PC {selected['program']})"
+            lines.append(line)
+        if not lines:
+            self.compatibility_details.SetValue(
+                "Nenhuma incompatibilidade de timbre foi identificada na lista analisada. "
+                "Os timbres reconhecidos serao preservados."
+            )
+        else:
+            self.compatibility_details.SetValue(
+                f"{len(lines)} trilha(s) com timbre que precisa de substituicao:\n\n" + "\n\n".join(lines)
+            )
+
+    def _on_frame_key(self, event):
+        # Escape permanece no hook para fechar a janela.
+        # F5 e F6 sao tratados pela tabela de aceleradores do frame,
+        # que funciona mesmo com foco em controles filhos.
+        if event.GetKeyCode() == wx.WXK_ESCAPE:
+            self.Close()
+            return
+        event.Skip()
+
+    def _hotkey_play_pause(self, event=None):
+        """F5: inicia a previa em loop ou pausa/retoma a reproducao atual."""
+        if not self.preview_is_running():
+            self.start_preview(automatic=False, loop=True, solo_channel=None)
+            return
+
+        pause_event = self.preview_pause_event
+        if pause_event is None:
+            self.status.SetLabel(
+                "A reproducao esta sendo iniciada ou encerrada. Aguarde um instante."
+            )
+            return
+
+        if pause_event.is_set():
+            pause_event.clear()
+            self.status.SetLabel("Reproducao retomada do ponto em que foi pausada.")
+            self.SetStatusText("Reproducao retomada.")
+        else:
+            pause_event.set()
+            self.status.SetLabel("Reproducao pausada. Pressione F5 novamente para continuar.")
+            self.SetStatusText("Reproducao pausada.")
+
+    def _hotkey_solo(self, event=None):
+        """F6: alterna o modo Solo para a proxima previa de troca de timbre."""
+        value = not self.solo_track_check.GetValue()
+        self.solo_track_check.SetValue(value)
+        self.status.SetLabel(
+            "Modo Solo ativado: a proxima previa de troca de timbre tocara somente a trilha escolhida."
+            if value else
+            "Modo Solo desativado: a previa tocara todas as partes."
+        )
+        self.SetStatusText("Modo Solo ativado." if value else "Modo Solo desativado.")
+
+    def _toggle_solo_for_channel(self, channel: int):
+        """F6 dentro da janela de timbres alterna Solo e atualiza a previa atual."""
+        value = not self.solo_track_check.GetValue()
+        self.solo_track_check.SetValue(value)
+        display_name = self.track_controls.get(channel, {}).get("display_name", f"canal {channel}")
+        if self.preview_is_running():
+            self.status.SetLabel(
+                f"Alterando previa: {'somente' if value else 'todas as partes, incluindo'} {display_name}."
+            )
+            self.start_preview(
+                automatic=True,
+                loop=True,
+                solo_channel=channel if value else None,
+            )
+        else:
+            self.status.SetLabel(
+                f"Modo Solo {'ativado' if value else 'desativado'} para a proxima previa de {display_name}."
+            )
+
     def _build_inventory(self, analysis: dict) -> list[dict]:
         part_map = sff2_source_part_names(analysis) if self.style_format == "SFF2" else None
         inventory = extract_style_track_inventory(
@@ -1091,7 +1198,7 @@ class AdjusterFrame(wx.Frame):
             analysis = reproduzir.read_sty_file(path)
             analysis["style_format"] = "SFF1"
 
-        # A leitura do ajustador 4.0 continua sendo usada para os controles CC7
+        # A rotina local de leitura continua sendo usada para os controles CC7
         # e para a gravacao dos eventos MIDI no arquivo final.
         _header, _chunks, values = analyze_sty(path)
         inventory = self._build_inventory(analysis)
@@ -1107,6 +1214,7 @@ class AdjusterFrame(wx.Frame):
         self.track_adjustments.setdefault("voice_overrides", {})
         self.track_adjustments.setdefault("channel_volumes", {})
         self._build_track_controls()
+        self._update_compatibility_details()
 
     def _clear_track_controls(self, show_empty=False, message="Selecione um arquivo STY para exibir as trilhas."):
         """Remove os controles antigos e recria a mensagem vazia.
@@ -1129,8 +1237,10 @@ class AdjusterFrame(wx.Frame):
         header_track = wx.StaticText(self.scroller, label="Trilha")
         header_track.SetName("Coluna Trilha")
         header_row.Add(header_track, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 10)
-        header_volume = wx.StaticText(self.scroller, label="Reducao (%)")
-        header_volume.SetName("Coluna de reducao de volume em porcentagem")
+        header_volume = wx.StaticText(self.scroller, label="Reducao individual (%)")
+        header_volume.SetName(
+            "Coluna de reducao individual por trilha, adicional a reducao geral do reprodutor"
+        )
         header_row.Add(header_volume, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 14)
         header_voice = wx.StaticText(self.scroller, label="Troca de timbre")
         header_voice.SetName("Coluna do botao para trocar o timbre")
@@ -1215,12 +1325,14 @@ class AdjusterFrame(wx.Frame):
                 size=(85, -1),
             )
             volume_spin.SetName(
-                f"Reducao de volume da trilha {display_name}, em porcentagem. "
-                "Zero mantem o volume original; cem reduz o volume a zero."
+                f"Reducao individual de volume da trilha {display_name}, em porcentagem. "
+                "Zero mantem o nivel original desta trilha antes da reducao geral; "
+                "cem reduz esta trilha a zero."
             )
             volume_spin.SetToolTip(
-                "Percentual de reducao dos eventos MIDI CC7 desta trilha. "
-                "Zero mantem o valor original."
+                "Reducao individual dos eventos MIDI CC7 desta trilha, aplicada "
+                "alem da reducao geral da tela de reproducao. Zero mantem o nivel "
+                "original desta trilha antes da reducao geral."
             )
             if not has_cc7:
                 volume_spin.Disable()
@@ -1277,22 +1389,38 @@ class AdjusterFrame(wx.Frame):
     # --------------------------------------------------------
 
     def _pick_available(self, candidates: list[str]):
+        """Retorna a primeira secao encontrada entre as alternativas informadas."""
         available = set((self.analysis or {}).get("available_sections", []))
         return next((name for name in candidates if name in available), None)
 
     def _build_sequence_choices(self):
-        """Cria caixas de selecao acessiveis para os trechos existentes no STY."""
+        """Cria as sete caixas nativas da sequencia usada no ajustador antigo.
+
+        Cada posicao representa uma etapa da sequencia de teste. As posicoes
+        de Main A e Main A novamente apontam para a mesma secao, permitindo
+        reproduzi-la duas vezes. Quando uma etapa nao existe no Style, sua
+        caixa aparece identificada como indisponivel e fica desativada.
+        """
         self.sequence_sizer.Clear(delete_windows=True)
         self.sequence_controls = []
 
         if not isinstance(self.analysis, dict):
-            label = wx.StaticText(self.sequence_panel, label="Selecione um arquivo STY para listar os trechos.")
+            label = wx.StaticText(
+                self.sequence_panel,
+                label="Selecione um arquivo STY para listar os trechos disponiveis.",
+            )
+            label.SetName("Estado da lista de trechos: nenhum arquivo STY carregado")
             self.sequence_sizer.Add(label, 0, wx.ALL, 5)
+            self.sequence_sizer.Layout()
             self.sequence_panel.Layout()
             self.Layout()
             return
 
         available = set(self.analysis.get("available_sections", []))
+
+        # Mantem a mesma logica da versao antiga que o usuario identificou:
+        # Intro B/A/C; duas variacoes principais; viradas A/B; Main A repetida;
+        # e Ending B/A/C. As alternativas acomodam Styles com nomes diferentes.
         main_a = self._pick_available(["Main A", "Main B", "Main C", "Main D"])
         other_mains = [
             name for name in ("Main A", "Main B", "Main C", "Main D")
@@ -1315,18 +1443,32 @@ class AdjusterFrame(wx.Frame):
         ]
 
         for key, label, section_name in choices:
-            checkbox_label = label if section_name else f"{label} — indisponivel neste arquivo"
-            checkbox = wx.CheckBox(self.sequence_panel, label=checkbox_label)
-            checkbox.SetName(
-                f"Incluir {label} ({section_name}) na sequencia"
-                if section_name else f"{label} nao esta disponivel neste arquivo"
+            if section_name:
+                checkbox_label = label
+                accessible_name = (
+                    f"Incluir {label} na sequencia; secao real do arquivo: {section_name}"
+                )
+                help_text = (
+                    f"Marcada: reproduz {section_name} nesta posicao da sequencia. "
+                    "Desmarcada: ignora esta posicao. Pressione Espaco para alternar."
+                )
+            else:
+                checkbox_label = f"{label} — indisponivel neste arquivo"
+                accessible_name = (
+                    f"{label} nao esta disponivel neste arquivo; caixa desativada"
+                )
+                help_text = "O Style carregado nao possui uma secao compativel com esta posicao."
+
+            checkbox = wx.CheckBox(
+                self.sequence_panel,
+                label=checkbox_label,
+                style=wx.CHK_2STATE,
             )
+            checkbox.SetName(accessible_name)
+            checkbox.SetHelpText(help_text)
+            checkbox.SetToolTip(help_text)
             checkbox.SetValue(bool(section_name))
             checkbox.Enable(bool(section_name))
-            checkbox.SetToolTip(
-                f"Inclui {section_name} nesta posicao da sequencia."
-                if section_name else "Este trecho nao foi identificado no arquivo STY."
-            )
             checkbox.Bind(wx.EVT_CHECKBOX, self.on_sequence_selection_changed)
             self.sequence_sizer.Add(checkbox, 0, wx.ALL, 3)
             self.sequence_controls.append({
@@ -1336,11 +1478,18 @@ class AdjusterFrame(wx.Frame):
                 "control": checkbox,
             })
 
-        if not any(item["section"] for item in self.sequence_controls):
-            label = wx.StaticText(self.sequence_panel, label="Nenhuma secao reconhecida para reproducao.")
+        if not any(item.get("section") for item in self.sequence_controls):
+            label = wx.StaticText(
+                self.sequence_panel,
+                label="Nenhum trecho compativel foi identificado neste arquivo.",
+            )
+            label.SetName("Nenhuma secao disponivel para a sequencia de teste")
             self.sequence_sizer.Add(label, 0, wx.ALL, 5)
 
         self.sequence_sizer.Layout()
+        # O painel recebe a altura natural das sete caixas: nao ha rolagem
+        # interna nem controles escondidos fora da area de foco do NVDA.
+        self.sequence_sizer.SetSizeHints(self.sequence_panel)
         self.sequence_panel.Layout()
         self.Layout()
         if hasattr(self, "play_sequence_button"):
@@ -1508,6 +1657,7 @@ class AdjusterFrame(wx.Frame):
         self.tracks_sizer.Layout()
         self.scroller.Layout()
         self.scroller.FitInside()
+        self._update_compatibility_details()
 
     def on_voice_dialog_selection(self, channel: int, option_index: int):
         try:
@@ -1536,6 +1686,7 @@ class AdjusterFrame(wx.Frame):
             return
 
         controls = self.track_controls[channel]
+        original_selected_index = controls["selected_index"]
         if self.solo_track_check.GetValue():
             self.status.SetLabel(
                 f"Modo de trilha isolada ativado: somente {controls['display_name']} sera ouvido durante a escolha dos timbres."
@@ -1551,6 +1702,8 @@ class AdjusterFrame(wx.Frame):
             controls["selected_index"],
             lambda option_index, ch=channel: self.on_voice_dialog_selection(ch, option_index),
             lambda: self.stop_preview(announce=False),
+            on_hotkey_play_pause=self._hotkey_play_pause,
+            on_hotkey_solo=lambda ch=channel: self._toggle_solo_for_channel(ch),
         )
         try:
             result = dialog.ShowModal()
@@ -1559,8 +1712,7 @@ class AdjusterFrame(wx.Frame):
             dialog.Destroy()
 
         if result == wx.ID_OK:
-            # A escolha marcada fica confirmada e o loop ja foi interrompido
-            # pelo botao OK do proprio dialogo.
+            # Enter/OK confirma a escolha atual e encerra o loop.
             if selected_index >= 0:
                 self._store_voice_choice(channel, selected_index)
             selected = controls["options"][controls["selected_index"]]
@@ -1568,6 +1720,10 @@ class AdjusterFrame(wx.Frame):
                 f"Timbre {selected['label']} confirmado para {controls['display_name']}."
             )
             self.SetStatusText("Timbre confirmado; reproducao interrompida.")
+        elif result == wx.ID_CANCEL:
+            # Esc fecha sem confirmar: restaura a escolha anterior.
+            self._store_voice_choice(channel, original_selected_index)
+            self.status.SetLabel("Selecao cancelada. O timbre anterior foi restaurado.")
 
     @staticmethod
     def _message_matches_channel(message: int, channel: int) -> bool:
@@ -1618,6 +1774,10 @@ class AdjusterFrame(wx.Frame):
         bpm = max(30, min(300, int(self.analysis.get("base_bpm", 120))))
         voice_overrides = self.track_adjustments.get("voice_overrides", {})
         channel_volumes = self.track_adjustments.get("channel_volumes", {})
+        reduction_percent = max(
+            0,
+            min(100, int(self.playback_preferences.get("reduction_percent", 0) or 0)),
+        )
 
         if self.style_format == "SFF2":
             builder = reprodutor_sff2.build_sff2_playback_plan
@@ -1628,7 +1788,7 @@ class AdjusterFrame(wx.Frame):
                     bpm,
                     profile="psr_e483",
                     remap_voices=True,
-                    reduction_percent=0,
+                    reduction_percent=reduction_percent,
                     voice_overrides=voice_overrides,
                     channel_volumes=channel_volumes,
                 )
@@ -1642,7 +1802,7 @@ class AdjusterFrame(wx.Frame):
                     bpm,
                     profile="psr_e483",
                     remap_voices=True,
-                    reduction_percent=0,
+                    reduction_percent=reduction_percent,
                     voice_overrides=voice_overrides,
                     channel_volumes=channel_volumes,
                 )
@@ -1667,10 +1827,12 @@ class AdjusterFrame(wx.Frame):
             self.preview_token += 1
             token = self.preview_token
             stop_event = threading.Event()
+            pause_event = threading.Event()
             self.preview_stop_event = stop_event
+            self.preview_pause_event = pause_event
             self.preview_thread = threading.Thread(
                 target=self._preview_worker,
-                args=(plans, stop_event, token, self.midi_output, bool(loop)),
+                args=(plans, stop_event, pause_event, token, self.midi_output, bool(loop)),
                 daemon=True,
                 name="YamahaSTYVoicePreview",
             )
@@ -1706,7 +1868,7 @@ class AdjusterFrame(wx.Frame):
         else:
             output.send(int(action))
 
-    def _preview_worker(self, plans, stop_event, token, output, loop=False):
+    def _preview_worker(self, plans, stop_event, pause_event, token, output, loop=False):
         error_text = None
         try:
             is_sff2 = self.style_format == "SFF2"
@@ -1718,11 +1880,16 @@ class AdjusterFrame(wx.Frame):
                     for action in plan.get("prefix", []):
                         if stop_event.is_set():
                             break
-                        self._send_action(output, action, is_sff2)
+                        while pause_event.is_set() and not stop_event.is_set():
+                            stop_event.wait(0.05)
+                        if not stop_event.is_set():
+                            self._send_action(output, action, is_sff2)
                     if stop_event.is_set():
                         break
 
-                    start_time = time.monotonic()
+                    section_start = time.monotonic()
+                    paused_total = 0.0
+                    pause_silenced = False
                     for item in plan.get("events", []):
                         if is_sff2:
                             event_time, kind, payload = item
@@ -1730,18 +1897,47 @@ class AdjusterFrame(wx.Frame):
                         else:
                             event_time, payload = item
                             action = payload
-                        wait_time = start_time + float(event_time) - time.monotonic()
-                        if wait_time > 0 and stop_event.wait(wait_time):
-                            break
+                        target_time = section_start + float(event_time) + paused_total
+                        while not stop_event.is_set():
+                            if pause_event.is_set():
+                                if not pause_silenced:
+                                    output.all_notes_off()
+                                    pause_silenced = True
+                                pause_started = time.monotonic()
+                                while pause_event.is_set() and not stop_event.is_set():
+                                    stop_event.wait(0.05)
+                                paused_duration = time.monotonic() - pause_started
+                                paused_total += paused_duration
+                                target_time += paused_duration
+                                pause_silenced = False
+                                continue
+                            remaining = target_time - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            stop_event.wait(min(remaining, 0.05))
                         if stop_event.is_set():
                             break
                         self._send_action(output, action, is_sff2)
 
                     if stop_event.is_set():
                         break
-                    remaining = start_time + float(plan.get("duration", 0.0)) - time.monotonic()
-                    if remaining > 0 and stop_event.wait(remaining):
-                        break
+                    end_time = section_start + float(plan.get("duration", 0.0)) + paused_total
+                    while not stop_event.is_set():
+                        if pause_event.is_set():
+                            if not pause_silenced:
+                                output.all_notes_off()
+                                pause_silenced = True
+                            pause_started = time.monotonic()
+                            while pause_event.is_set() and not stop_event.is_set():
+                                stop_event.wait(0.05)
+                            paused_total += time.monotonic() - pause_started
+                            end_time = section_start + float(plan.get("duration", 0.0)) + paused_total
+                            pause_silenced = False
+                            continue
+                        remaining = end_time - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        stop_event.wait(min(remaining, 0.05))
                     output.all_notes_off()
 
                 if not loop:
@@ -1761,6 +1957,7 @@ class AdjusterFrame(wx.Frame):
             return
         self.preview_thread = None
         self.preview_stop_event = None
+        self.preview_pause_event = None
         if error_text:
             self.status.SetLabel(f"Erro na previa MIDI: {error_text}")
             wx.MessageBox(
@@ -1792,6 +1989,7 @@ class AdjusterFrame(wx.Frame):
         self.preview_token += 1
         self.preview_thread = None
         self.preview_stop_event = None
+        self.preview_pause_event = None
         self.preview_solo_channel = None
         if announce:
             self.status.SetLabel("Previa interrompida. As escolhas foram preservadas.")
